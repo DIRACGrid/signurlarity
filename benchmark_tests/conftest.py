@@ -44,7 +44,7 @@ def rustfs_server():
         "9000:9000",
         "-p",
         "9001:9001",
-        "rustfs/rustfs:1.0.6",
+        "rustfs/rustfs:1.0.7",
         "/data",
     ]
     subprocess.run(cmd, check=True)  # noqa: S603
