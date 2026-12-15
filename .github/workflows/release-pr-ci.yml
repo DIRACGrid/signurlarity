@@ -1,0 +1,108 @@
+name: Release PR CI
+
+# The release pull request is opened by release-please with the workflow
+# token, and GitHub runs no workflows for events caused by GITHUB_TOKEN: the
+# pull request would never report the checks the ruleset requires. This
+# wrapper closes that gap without new credentials:
+#
+# - it fires when the Release workflow completes — the moment release-please
+#   has created or updated the release pull request — and on a schedule, as a
+#   safety net for pushes to the release branch by anyone else;
+# - it runs the same Basic Tests workflow (main.yml, reusable) on the pull
+#   request's head commit;
+# - it reports the result as a `ci-ok` check run on that commit through the
+#   Checks API. Created with the workflow token, it is attributed to the
+#   GitHub Actions app — the actor the required-checks ruleset pins.
+
+on:
+  workflow_run:
+    workflows: ["Release"]
+    types: [completed]
+  schedule:
+    - cron: "17 3 * * *"
+
+# Per commit, so a schedule run does not cancel an in-flight one for a newer
+# commit (they group separately).
+concurrency:
+  group: release-pr-ci-${{ github.event_name }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  checks: write
+
+jobs:
+  find-pr:
+    runs-on: ubuntu-latest
+    outputs:
+      found: ${{ steps.pr.outputs.found }}
+      head-sha: ${{ steps.pr.outputs.head-sha }}
+      check-id: ${{ steps.check.outputs.check-id }}
+    steps:
+      - id: pr
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # The release PR, if any: release-please names its branch
+          # release-please--branches--master.
+          sha="$(gh pr list --state open \
+                     --search 'head:release-please--branches--master' \
+                     --json headRefOid --jq '.[0].headRefOid // empty')"
+          if [[ -z "$sha" ]]; then
+            echo "No open release pull request."
+            echo "found=false" >> "$GITHUB_OUTPUT"
+          else
+            # Skip work when this commit is already green: the schedule would
+            # otherwise re-run and duplicate check runs (or regress a flake).
+            green="$(gh api "repos/$GITHUB_REPOSITORY/commits/$sha/check-runs" \
+              --jq '.check_runs[] | select(.name == "ci-ok" and .conclusion == "success") | .id' \
+              | head -1)"
+            if [[ -n "$green" ]]; then
+              echo "ci-ok already green on $sha."
+              echo "found=false" >> "$GITHUB_OUTPUT"
+            else
+              echo "found=true" >> "$GITHUB_OUTPUT"
+              echo "head-sha=$sha" >> "$GITHUB_OUTPUT"
+            fi
+          fi
+      - id: check
+        if: steps.pr.outputs.found == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SHA: ${{ steps.pr.outputs.head-sha }}
+        run: |
+          # Auto-generated check runs attach to this run's head (master), not
+          # to the pull request's commit — hence the explicit check run here.
+          id="$(gh api "repos/$GITHUB_REPOSITORY/check-runs" \
+            -F name="ci-ok" \
+            -F head_sha="$SHA" \
+            -F status="in_progress" \
+            --jq .id)"
+          echo "check-id=$id" >> "$GITHUB_OUTPUT"
+
+  ci:
+    needs: find-pr
+    if: needs.find-pr.outputs.found == 'true'
+    uses: ./.github/workflows/main.yml
+    with:
+      ref: ${{ needs.find-pr.outputs.head-sha }}
+
+  report:
+    needs: [find-pr, ci]
+    if: always() && needs.find-pr.outputs.found == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Conclude the check run
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CHECK_ID: ${{ needs.find-pr.outputs.check-id }}
+          RESULT: ${{ needs.ci.result }}
+        run: |
+          if [[ "$RESULT" == "success" ]]; then
+            conclusion="success"
+          else
+            conclusion="failure"
+          fi
+          gh api -X PATCH "repos/$GITHUB_REPOSITORY/check-runs/$CHECK_ID" \
+            -F status="completed" \
+            -F conclusion="$conclusion"
