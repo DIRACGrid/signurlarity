@@ -7,6 +7,13 @@ on:
   pull_request:
     branches:
       - master
+  workflow_call:
+    inputs:
+      ref:
+        description: Commit to test (defaults to the triggering commit)
+        required: false
+        type: string
+        default: ""
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -23,6 +30,7 @@ jobs:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       with:
         persist-credentials: false
+        ref: ${{ inputs.ref || github.sha }}
     - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
       with:
         python-version: 3.x
@@ -48,6 +56,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
+          ref: ${{ inputs.ref || github.sha }}
       - uses: prefix-dev/setup-pixi@9936258fee697aff89b3fed6ca1f80a382ef694e # v0.11.3
         with:
           run-install: false
@@ -68,7 +77,6 @@ jobs:
           PIXI_ENV: ${{ matrix.python-version }}
         run: pixi run -e "$PIXI_ENV" pytest
 
-
   perftest:
     name: Perf test - ${{ matrix.python-version }}
     runs-on: ubuntu-latest
@@ -85,6 +93,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
+          ref: ${{ inputs.ref || github.sha }}
       - uses: prefix-dev/setup-pixi@9936258fee697aff89b3fed6ca1f80a382ef694e # v0.11.3
         with:
           run-install: false
@@ -135,6 +144,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
+          ref: ${{ inputs.ref || github.sha }}
       - uses: prefix-dev/setup-pixi@9936258fee697aff89b3fed6ca1f80a382ef694e # v0.11.3
         with:
           run-install: false
@@ -157,6 +167,24 @@ jobs:
         with:
           name: perf-comment
           path: ${{ runner.temp }}/perf_tests/
+
+  # The one check the branch ruleset requires: its name does not change with
+  # the matrices above. The release pull request gets no CI from GitHub (it is
+  # opened by the workflow token, whose events are suppressed); on it,
+  # release-pr-ci.yml runs this workflow on the pull request's head commit and
+  # reports the same `ci-ok` name there through the Checks API.
+  ci-ok:
+    name: ci-ok
+    if: always()
+    needs: [pre-commit, unittest, perftest, compare-perf]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Fail unless every job passed or was skipped
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          echo "${RESULTS}"
+          [[ ! "${RESULTS}" =~ failure|cancelled ]]
 
   # run-profiling:
   #   name: Profile presigned URLs
