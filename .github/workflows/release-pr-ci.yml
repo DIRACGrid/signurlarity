@@ -15,6 +15,11 @@ name: Release PR CI
 #   GitHub Actions app — the actor the required-checks ruleset pins.
 
 on:
+  # zizmor: ignore[dangerous-triggers] — the whole point of this wrapper is
+  # the workflow_run trigger: release-please's PR gets no CI otherwise. The
+  # insecure pattern zizmor warns about (trusting workflow_run's own payload)
+  # is not used: the wrapper tests the release PR's head commit with a
+  # read-only token and no secrets.
   workflow_run:
     workflows: ["Release"]
     types: [completed]
@@ -29,11 +34,13 @@ concurrency:
 
 permissions:
   contents: read
-  checks: write
 
 jobs:
   find-pr:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      checks: write
     outputs:
       found: ${{ steps.pr.outputs.found }}
       head-sha: ${{ steps.pr.outputs.head-sha }}
@@ -83,7 +90,7 @@ jobs:
   ci:
     needs: find-pr
     if: needs.find-pr.outputs.found == 'true'
-    uses: ./.github/workflows/main.yml
+    uses: $/.github/workflows/main.yml
     with:
       ref: ${{ needs.find-pr.outputs.head-sha }}
 
@@ -91,6 +98,8 @@ jobs:
     needs: [find-pr, ci]
     if: always() && needs.find-pr.outputs.found == 'true'
     runs-on: ubuntu-latest
+    permissions:
+      checks: write
     steps:
       - name: Conclude the check run
         env:
